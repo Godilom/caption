@@ -20,19 +20,44 @@ from typing import Callable
 from PIL import Image, ImageColor, ImageDraw, ImageFilter, ImageFont
 
 
+# Style measured from the owner's VEED reference frame ("Box Highlight", Rubik Black 67px):
+# white text, #0088ff box covering the font's full line box (ascender..descender),
+# horizontal box padding ~0.3em reaching the neighbouring word, corner radius ~0.27em.
+# Sizes are pixels for a 1080 px wide frame and scale with the video width.
 def defaults():
     """Fresh, independent default dictionaries, suitable for project JSON."""
     return {
-        "style": {"font": "DejaVu Sans Bold", "size": 64, "color": "#ffffff",
-                  "highlight": "#176BFF", "shadow": "#000000", "shadow_blur": 4,
-                  "radius": 12, "padding": 10, "y": 0.85, "max_width": 0.9},
+        "style": {"font": "Rubik Black", "size": 67, "color": "#ffffff",
+                  "highlight": "#0088ff", "animation": "box", "case": "none",
+                  "shadow": "#000000", "shadow_blur": 6, "shadow_opacity": 0.35,
+                  "radius": 18, "padding": 20, "padding_y": 0, "y": 0.85, "max_width": 0.9},
         "rules": {"max_words": 5, "max_duration": 3.0, "pause": 0.45,
                   "min_duration": 0.6},
         "export": {"fps": 30, "crf": 18},
     }
 
 
-FONT_FILES = {"Arial Bold": "arialbd.ttf", "Segoe UI Bold": "segoeuib.ttf",
+# Untouched defaults of earlier releases; such projects are upgraded to the VEED-like look.
+LEGACY_DEFAULT_STYLES = [
+    {"font": "DejaVu Sans Bold", "size": 64, "color": "#ffffff", "highlight": "#176BFF",
+     "shadow": "#000000", "shadow_blur": 4, "radius": 12, "padding": 10, "y": 0.85, "max_width": 0.9},
+    {"font": "Arial Bold", "size": 64, "color": "#ffffff", "highlight": "#176BFF",
+     "shadow": "#000000", "shadow_blur": 4, "radius": 12, "padding": 10, "y": 0.85, "max_width": 0.9},
+]
+
+ANIMATIONS = {"box", "color", "none"}
+CASES = {"none", "upper"}
+
+
+def upgrade_style(project):
+    """Replace a never-edited legacy default style with the current default. Returns project."""
+    style = project.get("style")
+    if isinstance(style, dict) and any(style == legacy for legacy in LEGACY_DEFAULT_STYLES):
+        project["style"] = defaults()["style"]
+    return project
+
+
+FONT_FILES = {"Rubik Black": "Rubik-Black.ttf", "Arial Bold": "arialbd.ttf", "Segoe UI Bold": "segoeuib.ttf",
               "Arial": "arial.ttf", "DejaVu Sans Bold": "DejaVuSans-Bold.ttf",
               "DejaVu Sans": "DejaVuSans.ttf"}
 
@@ -53,9 +78,16 @@ def _rules(project):
     return defaults()["rules"] | project.get("rules", {})
 
 
+_FONT_CACHE = {}
+
+
 def _font(name, size):
     if name not in FONT_FILES:
         raise ValueError("Неизвестный шрифт. Выберите шрифт из списка.")
+    size = max(1, int(size))
+    key = (name, size)
+    if key in _FONT_CACHE:
+        return _FONT_CACHE[key]
     win = Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts" / FONT_FILES[name]
     fallback = 'DejaVuSans.ttf' if name in {'Arial', 'DejaVu Sans'} else 'DejaVuSans-Bold.ttf'
     font_dir = Path(__file__).resolve().parent / 'fonts'
@@ -63,7 +95,10 @@ def _font(name, size):
                   Path('/usr/share/fonts/truetype/dejavu') / fallback]
     for path in candidates:
         if path.exists():
-            return ImageFont.truetype(str(path), max(1, int(size)))
+            if len(_FONT_CACHE) > 64:
+                _FONT_CACHE.clear()
+            _FONT_CACHE[key] = ImageFont.truetype(str(path), size)
+            return _FONT_CACHE[key]
     raise ValueError(f"Шрифт {name} не установлен ({win}).")
 
 
@@ -114,7 +149,13 @@ def validate_project(project):
     for key in ["color", "highlight", "shadow"]:
         if not isinstance(style[key], str) or not re.fullmatch(r"#[a-fA-F0-9]{6}", style[key]):
             raise ValueError(f"style.{key}: нужен цвет #RRGGBB")
+    if style["animation"] not in ANIMATIONS:
+        raise ValueError("style.animation: box, color или none")
+    if style["case"] not in CASES:
+        raise ValueError("style.case: none или upper")
     _num(style["shadow_blur"], "style.shadow_blur", 0, 30)
+    _num(style["shadow_opacity"], "style.shadow_opacity", 0, 1)
+    _num(style["padding_y"], "style.padding_y", 0, 50)
     _num(style["radius"], "style.radius", 0, 100)
     _num(style["padding"], "style.padding", 0, 50)
     _num(style["y"], "style.y", 0, 1)
@@ -160,9 +201,15 @@ def validate_project(project):
     return project
 
 
-def _width(words, font, padding, shadow):
+def _display(text, style):
+    """Text exactly as drawn: trimmed, optionally upper-cased (VEED "Aa" casing)."""
+    text = str(text).strip()
+    return text.upper() if style.get("case") == "upper" else text
+
+
+def _width(texts, font, padding, shadow):
     space = float(font.getlength(" "))
-    return sum(float(font.getlength(w["text"].strip())) for w in words) + space * max(0, len(words)-1) + 2 * (padding + shadow)
+    return sum(float(font.getlength(t)) for t in texts) + space * max(0, len(texts)-1) + 2 * (padding + shadow)
 
 
 def group_words(words, media, style=None, rules=None):
@@ -182,6 +229,7 @@ def group_words(words, media, style=None, rules=None):
     pad = style["padding"] * scale
     shadow = (style["shadow_blur"] * 3 + 2) * scale
     maximum = media["width"] * style["max_width"]
+    measure = lambda ws: _width([_display(w["text"], style) for w in ws], font, pad, shadow)
     groups, current = [], []
     for i, original in enumerate(words):
         word = copy.deepcopy(original)
@@ -191,7 +239,7 @@ def group_words(words, media, style=None, rules=None):
             gap = word["start"] - current[-1]["end"]
             punct = bool(re.search(r"[.!?…]$", current[-1]["text"]))
             soft_break = punct and len(current) >= 2 and current[-1]["end"] - current[0]["start"] >= rules["min_duration"]
-            if gap >= rules["pause"] or soft_break or len(current) >= rules["max_words"] or word["end"] - current[0]["start"] > rules["max_duration"] or _width(current + [word], font, pad, shadow) > maximum:
+            if gap >= rules["pause"] or soft_break or len(current) >= rules["max_words"] or word["end"] - current[0]["start"] > rules["max_duration"] or measure(current + [word]) > maximum:
                 groups.append(current)
                 current = []
         current.append(word)
@@ -202,7 +250,7 @@ def group_words(words, media, style=None, rules=None):
         prev, cur = groups[i-1], groups[i]
         if len(cur) == 1 and len(prev) >= 3 and rules["max_words"] >= 2:
             candidate = [prev[-1]] + cur
-            if cur[0]["start"] - prev[-1]["end"] < rules["pause"] and not re.search(r"[.!?…]$", prev[-1]["text"]) and candidate[-1]["end"] - candidate[0]["start"] <= rules["max_duration"] and _width(candidate, font, pad, shadow) <= maximum:
+            if cur[0]["start"] - prev[-1]["end"] < rules["pause"] and not re.search(r"[.!?…]$", prev[-1]["text"]) and candidate[-1]["end"] - candidate[0]["start"] <= rules["max_duration"] and measure(candidate) <= maximum:
                 groups[i] = candidate
                 groups[i-1] = prev[:-1]
     return [{"id": f"p{i}", "start": g[0]["start"], "end": g[-1]["end"], "words": g}
@@ -237,63 +285,70 @@ def layout_schedule(project):
 
 
 def _render_state(project, phrase, word_index):
+    """One overlay state: the whole phrase, the active word marked per style.animation.
+
+    "box": rounded box in style.highlight behind the active word. Vertically it spans
+    the font's line box (ascender..descender) plus padding_y; horizontally the word's
+    advance width plus padding, so with the defaults it reaches the neighbouring word
+    as in the VEED reference. "color": the active word is drawn in style.highlight.
+    "none": plain phrase.
+    """
     width, height = int(project["media"]["width"]), int(project["media"]["height"])
     overlay = Image.new("RGBA", (width, height), (0, 0, 0, 0))
     if phrase is None:
         return overlay
     style = _style(project)
     scale = width / 1080
+    texts = [_display(w["text"], style) for w in phrase["words"]]
     font_size = max(1, round(style["size"] * scale))
     font = _font(style["font"], font_size)
-    pad = style["padding"] * scale
-    blur = style["shadow_blur"] * scale
-    shadow_offset = max(0, 2 * scale)
+    pad_x, pad_y = style["padding"] * scale, style["padding_y"] * scale
     radius = style["radius"] * scale
-    words = phrase["words"]
-    max_width = width * style["max_width"]
+    opacity = float(style["shadow_opacity"])
+    blur = style["shadow_blur"] * scale if opacity > 0 else 0
+    shadow_offset = max(1.0, 2 * scale) if opacity > 0 else 0
     reserve = blur * 3 + shadow_offset + 2
+    max_width = width * style["max_width"]
     # Scale every geometric component together when an edited phrase is too wide.
-    measured = _width(words, font, pad, reserve)
-    fit = min(1.0, max_width / max(1, measured), (height * 0.8) / max(1, font_size + 2 * (pad + reserve)))
+    measured = _width(texts, font, pad_x, reserve)
+    fit = min(1.0, max_width / max(1, measured),
+              (height * 0.8) / max(1, font_size * 1.25 + 2 * (pad_y + reserve)))
     if fit < 1:
         font = _font(style["font"], max(1, math.floor(font_size * fit)))
-        pad, blur, radius, shadow_offset, reserve = [v * fit for v in (pad, blur, radius, shadow_offset, reserve)]
-    sizes = [float(font.getlength(w["text"].strip())) for w in words]
+        pad_x, pad_y, blur, radius, shadow_offset, reserve = [
+            v * fit for v in (pad_x, pad_y, blur, radius, shadow_offset, reserve)]
+    ascent, descent = font.getmetrics()
+    sizes = [float(font.getlength(t)) for t in texts]
     space = float(font.getlength(" "))
-    row_width = sum(sizes) + space * max(0, len(words)-1)
-    # Shared font baseline: words with descenders and capitals align correctly.
-    metric = font.getbbox("АБВГДЁЙФруфЦЩдgj", anchor="ls")
-    glyph_top, glyph_bottom = metric[1], metric[3]
-    text_height = max(1, glyph_bottom - glyph_top)
-    margin = math.ceil(pad + reserve + 2)
-    layer_width = max(1, math.ceil(row_width + 2 * margin))
-    layer_height = max(1, math.ceil(text_height + 2 * margin))
-    layer = Image.new("RGBA", (layer_width, layer_height), (0, 0, 0, 0))
-    left, top = float(margin), float(margin)
-    baseline = top - glyph_top
-    box_height = text_height + 2 * pad
-    if 0 <= word_index < len(words):
-        x = left + sum(sizes[:word_index]) + space * word_index
-        ImageDraw.Draw(layer).rounded_rectangle(
-            (x-pad, top-pad, x+sizes[word_index]+pad, top+text_height+pad),
-            radius=min(radius, box_height/2, (sizes[word_index]+2*pad)/2),
-            fill=ImageColor.getrgb(style["highlight"]) + (255,))
-    shadow = Image.new("RGBA", layer.size, (0, 0, 0, 0))
-    sd = ImageDraw.Draw(shadow)
-    x = left
-    for word, size in zip(words, sizes):
-        sd.text((x+shadow_offset, baseline+shadow_offset), word["text"].strip(), font=font,
-                fill=ImageColor.getrgb(style["shadow"]) + (220,), anchor="ls", stroke_width=0)
+    row_width = sum(sizes) + space * max(0, len(texts)-1)
+    margin_x = math.ceil(pad_x + reserve + 2)
+    margin_y = math.ceil(pad_y + reserve + 2)
+    layer = Image.new("RGBA", (max(1, math.ceil(row_width + 2 * margin_x)),
+                               max(1, math.ceil(ascent + descent + 2 * margin_y))), (0, 0, 0, 0))
+    baseline = margin_y + ascent
+    xs, x = [], float(margin_x)
+    for size in sizes:
+        xs.append(x)
         x += size + space
-    if blur:
-        shadow = shadow.filter(ImageFilter.GaussianBlur(blur))
-    layer = Image.alpha_composite(layer, shadow)
+    active = word_index if 0 <= word_index < len(texts) else -1
+    if opacity > 0:
+        shadow = Image.new("RGBA", layer.size, (0, 0, 0, 0))
+        sd = ImageDraw.Draw(shadow)
+        rgba = ImageColor.getrgb(style["shadow"]) + (round(255 * opacity),)
+        for text, left in zip(texts, xs):
+            sd.text((left, baseline + shadow_offset), text, font=font, fill=rgba, anchor="ls")
+        if blur:
+            shadow = shadow.filter(ImageFilter.GaussianBlur(blur))
+        layer = Image.alpha_composite(layer, shadow)
     draw = ImageDraw.Draw(layer)
-    x = left
-    for word, size in zip(words, sizes):
-        draw.text((x, baseline), word["text"].strip(), font=font,
-                  fill=ImageColor.getrgb(style["color"]) + (255,), anchor="ls")
-        x += size + space
+    if style["animation"] == "box" and active >= 0:
+        box = (xs[active] - pad_x, baseline - ascent - pad_y,
+               xs[active] + sizes[active] + pad_x, baseline + descent + pad_y)
+        draw.rounded_rectangle(box, radius=min(radius, (box[3]-box[1])/2, (box[2]-box[0])/2),
+                               fill=ImageColor.getrgb(style["highlight"]) + (255,))
+    for index, (text, left) in enumerate(zip(texts, xs)):
+        colour = style["highlight"] if style["animation"] == "color" and index == active else style["color"]
+        draw.text((left, baseline), text, font=font, fill=ImageColor.getrgb(colour) + (255,), anchor="ls")
     # Even an exceptionally long word at the minimum font size fits the canvas.
     final_fit = min(1, max_width / layer.width, height * .95 / layer.height)
     if final_fit < 1:

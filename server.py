@@ -10,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from fastapi import FastAPI, UploadFile, File, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
-from caption_core import defaults, group_words, validate_project, render_overlay, layout_schedule, srt, export_video
+from caption_core import defaults, upgrade_style, group_words, validate_project, render_overlay, layout_schedule, srt, export_video
 
 STORAGE = Path(os.environ.get('CAPTION_DATA_DIR', str(ROOT / 'data'))).resolve()
 STORAGE.mkdir(parents=True, exist_ok=True)
@@ -82,7 +82,7 @@ def directory(pid):
     return path
 
 def read_project(pid):
-    return json.loads((directory(pid)/'project.json').read_text('utf-8'))
+    return upgrade_style(json.loads((directory(pid)/'project.json').read_text('utf-8')))
 
 def write_project(p):
     validate_project(p)
@@ -255,7 +255,7 @@ def import_json(pid,p:dict):
     """Restore editable data from a JSON file while binding to an uploaded local video."""
     old=read_project(pid)
     if abs(p['media']['duration']-old['media']['duration'])>.1: raise ValueError('Длительность видео не совпадает с проектом')
-    p['id']=pid;p['media']=old['media'];validate_project(p)
+    p['id']=pid;p['media']=old['media'];upgrade_style(p);validate_project(p)
     return write_project(p)
 
 app.mount('/cache',StaticFiles(directory=CACHE),name='cache')

@@ -36,6 +36,7 @@ if __name__ == '__main__':
     from server import app, STORAGE
     from caption_core import _font
     _font('DejaVu Sans Bold', 32)
+    _font('Rubik Black', 32)
     import uvicorn
     port = int(os.environ.get('SERVER_PORT', os.environ.get('PORT', '8765')))
     if os.environ.get('CAPTION_INITIAL_CHECK', '1') == '1':

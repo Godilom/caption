@@ -4,7 +4,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from caption_core import defaults, group_words, validate_project, render_overlay, layout_schedule, srt
+from caption_core import defaults, group_words, validate_project, render_overlay, layout_schedule, srt, upgrade_style, LEGACY_DEFAULT_STYLES
 
 
 def fixture():
@@ -86,6 +86,54 @@ class CaptionCoreTests(unittest.TestCase):
         text = srt(fixture())
         self.assertIn("00:00:00,100 --> 00:00:01,500", text)
         self.assertIn("Привет, это проверка.", text)
+
+
+class VeedStyleTests(unittest.TestCase):
+    def blue_pixels(self, image):
+        px = image.load()
+        return [(x, y) for y in range(image.height) for x in range(image.width)
+                if px[x, y][3] == 255 and px[x, y][:3] == (0, 0x88, 0xff)]
+
+    def test_defaults_match_veed_reference(self):
+        style = defaults()["style"]
+        self.assertEqual((style["font"], style["size"], style["color"], style["highlight"], style["animation"]),
+                         ("Rubik Black", 67, "#ffffff", "#0088ff", "box"))
+
+    def test_box_spans_font_line_box_and_moves_with_word(self):
+        p = fixture()
+        first, second = self.blue_pixels(render_overlay(p, .2)), self.blue_pixels(render_overlay(p, .8))
+        self.assertTrue(first and second)
+        self.assertLess(max(x for x, _ in first), min(x for x, _ in second) + 30)
+        height = max(y for _, y in first) - min(y for _, y in first) + 1
+        size = 67 * 360 / 1080  # Rubik: ascender .935 em + descender .25 em
+        self.assertAlmostEqual(height, size * 1.185, delta=3)
+
+    def test_color_and_none_animation(self):
+        p = fixture()
+        p["style"]["animation"] = "none"
+        self.assertEqual(self.blue_pixels(render_overlay(p, .2)), [])
+        self.assertIsNotNone(render_overlay(p, .2).getbbox())
+        p["style"]["animation"] = "color"
+        self.assertTrue(self.blue_pixels(render_overlay(p, .2)))
+        p["style"]["animation"] = "blink"
+        with self.assertRaisesRegex(ValueError, "animation"):
+            validate_project(p)
+
+    def test_uppercase_changes_render_not_text(self):
+        p = fixture()
+        lower = render_overlay(p, .2).getbbox()
+        p["style"]["case"] = "upper"
+        self.assertNotEqual(lower, render_overlay(p, .2).getbbox())
+        self.assertIn("Привет,", srt(p))
+
+    def test_untouched_legacy_style_is_upgraded_custom_kept(self):
+        p = fixture()
+        p["style"] = dict(LEGACY_DEFAULT_STYLES[0])
+        self.assertEqual(upgrade_style(p)["style"], defaults()["style"])
+        custom = dict(LEGACY_DEFAULT_STYLES[0], size=80)
+        p["style"] = dict(custom)
+        self.assertEqual(upgrade_style(p)["style"], custom)
+        validate_project(p)
 
 
 if __name__ == "__main__":
