@@ -1,0 +1,92 @@
+import copy
+from pathlib import Path
+import sys
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from caption_core import defaults, group_words, validate_project, render_overlay, layout_schedule, srt
+
+
+def fixture():
+    words = [{"id": f"w{i}", "text": text, "start": start, "end": end, "probability": .9}
+             for i, (text, start, end) in enumerate([
+                 ("Привет,", .1, .6), ("это", .7, .9), ("проверка.", 1., 1.5),
+                 ("После", 2.4, 2.8), ("паузы.", 2.9, 3.5)])]
+    project = {"version": 1, "media": {"width": 360, "height": 640, "duration": 4, "fps": 30},
+               "source_words": words, **defaults()}
+    project["phrases"] = group_words(words, project["media"], project["style"], project["rules"])
+    return project
+
+
+class CaptionCoreTests(unittest.TestCase):
+    def test_grouping_preserves_exact_asr_times_and_source(self):
+        p = fixture()
+        before = copy.deepcopy(p["source_words"])
+        p["phrases"] = group_words(p["source_words"], p["media"])
+        self.assertEqual(before, p["source_words"])
+        flattened = [w for phrase in p["phrases"] for w in phrase["words"]]
+        self.assertEqual([(w["start"], w["end"]) for w in before],
+                         [(w["start"], w["end"]) for w in flattened])
+        validate_project(p)
+
+    def test_pause_and_end_are_transparent(self):
+        p = fixture()
+        self.assertIsNone(render_overlay(p, 1.9).getbbox())
+        self.assertIsNone(render_overlay(p, 4).getbbox())
+        self.assertIsNotNone(render_overlay(p, .2).getbbox())
+
+    def test_highlight_changes_with_absolute_word_time(self):
+        p = fixture()
+        a, b = render_overlay(p, .2), render_overlay(p, .8)
+        self.assertNotEqual(a.tobytes(), b.tobytes())
+        schedule = layout_schedule(p)
+        self.assertTrue(any(s["start"] == .7 and s["word_index"] == 1 for s in schedule))
+
+    def test_long_edited_word_never_clips(self):
+        p = fixture()
+        p["phrases"][0]["words"][0]["text"] = "сверхдлинноесложносоставноесловодляпроверкикириллицы"
+        p["style"]["y"] = 1
+        bounds = render_overlay(p, .2).getbbox()
+        self.assertGreater(bounds[0], 0)
+        self.assertLess(bounds[2], p["media"]["width"])
+        self.assertLessEqual(bounds[3], p["media"]["height"])
+
+    def test_invalid_times_rejected_without_mutation(self):
+        p = fixture()
+        p["phrases"][0]["start"] = .5
+        with self.assertRaisesRegex(ValueError, "границы"):
+            validate_project(p)
+        p = fixture()
+        p["phrases"][0]["words"][0]["start"] = float("nan")
+        with self.assertRaises(ValueError):
+            validate_project(p)
+
+    def test_overlapping_words_rejected(self):
+        p = fixture()
+        p["phrases"][0]["words"][1]["start"] = .5
+        with self.assertRaisesRegex(ValueError, "пересекаются"):
+            validate_project(p)
+
+    def test_merged_phrase_still_hides_long_pause(self):
+        p = fixture()
+        all_words = [w for phrase in p["phrases"] for w in phrase["words"]]
+        p["phrases"] = [{"id": "merged", "start": .1, "end": 3.5, "words": all_words}]
+        self.assertIsNone(render_overlay(p, 2.).getbbox())
+        self.assertEqual(srt(p).count("-->"), 2)
+
+    def test_silent_video(self):
+        p = fixture()
+        p["source_words"] = []
+        p["phrases"] = []
+        self.assertEqual(layout_schedule(p), [])
+        self.assertEqual(srt(p), "")
+        self.assertIsNone(render_overlay(p, 1).getbbox())
+
+    def test_srt_cyrillic_and_timestamps(self):
+        text = srt(fixture())
+        self.assertIn("00:00:00,100 --> 00:00:01,500", text)
+        self.assertIn("Привет, это проверка.", text)
+
+
+if __name__ == "__main__":
+    unittest.main()

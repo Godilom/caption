@@ -1,0 +1,2 @@
+# Intentionally empty. main.py installs requirements.txt using persistent storage
+# because the hosting container's default /tmp is too small for the ASR wheels.

@@ -1,0 +1,7 @@
+data/
+.local/
+.install-tmp/
+.dependencies-installed
+__pycache__/
+*.pyc
+.venv/

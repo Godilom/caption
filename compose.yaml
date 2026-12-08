@@ -1,0 +1,12 @@
+services:
+  caption-studio:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8765:8765"
+    volumes:
+      - caption-data:/data
+    security_opt:
+      - no-new-privileges:true
+volumes:
+  caption-data:
